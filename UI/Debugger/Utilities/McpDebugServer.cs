@@ -287,7 +287,7 @@ namespace Mesen.Debugger.Utilities
 							["items"] = new JsonObject {
 								["type"] = "object",
 								["properties"] = new JsonObject {
-									["type"] = new JsonObject { ["type"] = "integer", ["description"] = "BreakpointTypeFlags: Execute=1, Read=2, Write=4" },
+									["type"] = new JsonObject { ["type"] = "integer", ["description"] = "BreakpointTypeFlags: Read=1, Write=2, Execute=4" },
 									["address"] = new JsonObject { ["type"] = "integer" },
 									["cpu_type"] = new JsonObject { ["type"] = "integer", ["default"] = 0 },
 									["memory_type"] = new JsonObject { ["type"] = "integer", ["default"] = 0 },
@@ -809,6 +809,7 @@ namespace Mesen.Debugger.Utilities
 			StepType stepType = (StepType)(args?["step_type"]?.GetValue<int>() ?? 0);
 
 			DebugApi.Step(cpuType, count, stepType);
+			WaitForStepComplete(500);
 
 			var data = new JsonObject {
 				["success"] = true,
@@ -822,6 +823,15 @@ namespace Mesen.Debugger.Utilities
 		private string HandleResume(JsonNode id)
 		{
 			DebugApi.ResumeExecution();
+
+			// Wait briefly for execution to actually start so that
+			// a subsequent debugger_status poll sees running state.
+			for(int i = 0; i < 50; i++) {
+				if(!DebugApi.IsExecutionStopped())
+					break;
+				Thread.Sleep(1);
+			}
+
 			var data = new JsonObject { ["success"] = true };
 			return MakeToolCallSuccess(id, data);
 		}
@@ -830,8 +840,42 @@ namespace Mesen.Debugger.Utilities
 		{
 			CpuType cpuType = EmuApi.GetRomInfo().ConsoleType.GetMainCpuType();
 			DebugApi.Step(cpuType, 1, StepType.Step);
+			WaitForStepComplete(500);
 			var data = new JsonObject { ["success"] = true };
 			return MakeToolCallSuccess(id, data);
+		}
+
+		/// <summary>
+		/// Block until a step/pause completes.  Step() unblocks the CPU
+		/// thread asynchronously; we must wait for the step request to be
+		/// processed and execution to stop again.
+		///
+		/// IsExecutionStopped is a global flag across all CPUs, so we
+		/// wait for a full stop→run→stop cycle to ensure the target CPU
+		/// has processed the step.
+		/// </summary>
+		private static void WaitForStepComplete(int timeoutMs)
+		{
+			// Phase 1: wait for execution to leave the stopped state
+			// (Step() sets _waitForBreakResume=false which unblocks the
+			// SleepUntilResume loop on the CPU thread)
+			for(int i = 0; i < timeoutMs; i++) {
+				if(!DebugApi.IsExecutionStopped())
+					break;
+				Thread.Sleep(1);
+			}
+
+			// Phase 2: wait for all CPUs to reach stopped state again.
+			// The main CPU step request should complete within microseconds,
+			// but the SPC700 may also need to settle.
+			for(int i = 0; i < timeoutMs; i++) {
+				if(DebugApi.IsExecutionStopped()) {
+					// Give a small extra delay for all CPU states to sync
+					Thread.Sleep(2);
+					return;
+				}
+				Thread.Sleep(1);
+			}
 		}
 
 		private string HandleGetRomInfo(JsonNode id)

@@ -65,6 +65,7 @@ namespace Mesen.Windows
 		private bool _isLinux = false;
 
 		private DebugPipeServer? _debugPipeServer;
+		private McpDebugServer? _mcpDebugServer;
 		private Stopwatch _stopWatch = Stopwatch.StartNew();
 		private Dictionary<Key, long> _keyPressedStamp = new();
 		private bool _focusInMenu;
@@ -163,6 +164,7 @@ namespace Mesen.Windows
 			}
 
 			_timerBackgroundFlag.Stop();
+			_mcpDebugServer?.Stop();
 			EmuApi.Stop();
 			_listener?.Dispose();
 			EmuApi.Release();
@@ -260,6 +262,9 @@ namespace Mesen.Windows
 
 				_debugPipeServer = new DebugPipeServer();
 				_debugPipeServer.Start();
+
+				_mcpDebugServer = new McpDebugServer();
+				_mcpDebugServer.Start();
 
 				ConfigManager.Config.ApplyConfig();
 

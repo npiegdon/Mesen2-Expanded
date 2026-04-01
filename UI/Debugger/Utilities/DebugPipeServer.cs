@@ -230,7 +230,7 @@ namespace Mesen.Debugger.Utilities
 							["items"] = new JsonObject {
 								["type"] = "object",
 								["properties"] = new JsonObject {
-									["type"]        = new JsonObject { ["type"] = "integer", ["description"] = "Execute=1, Read=2, Write=4" },
+									["type"]        = new JsonObject { ["type"] = "integer", ["description"] = "Read=1, Write=2, Execute=4" },
 									["address"]     = new JsonObject { ["type"] = "integer" },
 									["cpu_type"]    = new JsonObject { ["type"] = "integer", ["default"] = 0 },
 									["memory_type"] = new JsonObject { ["type"] = "integer", ["default"] = 0 },
