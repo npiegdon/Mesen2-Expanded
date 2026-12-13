@@ -722,6 +722,7 @@ namespace Mesen.Interop
 		GenesisVideoRam,
 		GenesisColorRam,
 		GenesisVScrollRam,
+		GenesisAudioRam,
 
 		None,
 	}
