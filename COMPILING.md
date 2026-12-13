@@ -1,6 +1,6 @@
 ## Windows
 
-1) Open the solution in Visual Studio 2022
+1) Open the solution in Visual Studio 2026
 2) Compile as `Release`/`x64`
 3) Set the startup project to the `UI` project and run
 

@@ -68,6 +68,9 @@
     <ClCompile Include="Debugger\ExpressionEvaluator.cpp">
       <Filter>Debugger</Filter>
     </ClCompile>
+    <ClCompile Include="Debugger\TraceStreamSink.cpp">
+      <Filter>Debugger</Filter>
+    </ClCompile>
     <ClCompile Include="Debugger\ExpressionEvaluator.Cx4.cpp">
       <Filter>Debugger</Filter>
     </ClCompile>
@@ -162,6 +165,9 @@
       <Filter>Debugger</Filter>
     </ClInclude>
     <ClInclude Include="Debugger\TraceLogFileSaver.h">
+      <Filter>Debugger</Filter>
+    </ClInclude>
+    <ClInclude Include="Debugger\TraceStreamSink.h">
       <Filter>Debugger</Filter>
     </ClInclude>
     <ClCompile Include="Gameboy\Gameboy.cpp">

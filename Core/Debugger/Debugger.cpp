@@ -17,6 +17,7 @@
 #include "Debugger/ExpressionEvaluator.h"
 #include "Debugger/BaseEventManager.h"
 #include "Debugger/TraceLogFileSaver.h"
+#include "Debugger/TraceStreamSink.h"
 #include "Debugger/CdlManager.h"
 #include "Debugger/ITraceLogger.h"
 #include "SNES/SnesCpuTypes.h"
@@ -58,6 +59,7 @@
 #include "Shared/EventType.h"
 #include "Utilities/HexUtilities.h"
 #include "Utilities/FolderUtilities.h"
+#include "Utilities/CRC32.h"
 #include "Utilities/Patches/IpsPatcher.h"
 #include "Utilities/PlatformUtilities.h"
 
@@ -114,6 +116,14 @@ Debugger::Debugger(Emulator* emu, IConsole* console)
 	for(CpuType type : _cpuTypes) {
 		_debuggers[(int)type].Debugger->Init();
 		_debuggers[(int)type].Debugger->ProcessConfigChange();
+	}
+
+	//Re-attach to an active trace stream (e.g. after a power cycle)
+	if(_emu->GetTraceStreamSink()->IsActive()) {
+		ITraceLogger* traceLogger = GetTraceLogger(_mainCpuType);
+		if(traceLogger) {
+			traceLogger->SetStreamEnabled(true);
+		}
 	}
 
 	_breakRequestCount = 0;
@@ -218,6 +228,16 @@ template<CpuType type>
 void Debugger::ProcessInstruction()
 {
 	IDebugger* debugger = _debuggers[(int)type].Debugger.get();
+
+	if(_emu->GetTraceStreamSink()->IsActive()) {
+		//Instruction boundary: the previously fetched instruction has finished
+		//executing, so its deferred trace stream record is now final.
+		ITraceLogger* traceLogger = debugger->GetTraceLogger();
+		if(traceLogger) {
+			traceLogger->MarkStreamInstructionComplete();
+		}
+	}
+
 	if(debugger->IsStepBack() && ProcessStepBack(debugger)) {
 		debugger->AllowChangeProgramCounter = true; //set to true temporarily to allow debugger to pause on break requests when rewinding/step back is active
 		SleepOnBreakRequest<type>();
@@ -493,6 +513,16 @@ void Debugger::SleepUntilResume(CpuType sourceCpu, BreakSource source, MemoryOpe
 		return;
 	}
 
+	if(_emu->GetTraceStreamSink()->IsActive()) {
+		//Flush the deferred record so the last instruction before the pause isn't lost.
+		//Must happen before _executionStopped is set, otherwise the control plane can
+		//race ahead and flush the same record a second time.
+		ITraceLogger* traceLogger = GetTraceLogger(sourceCpu);
+		if(traceLogger) {
+			traceLogger->FlushStreamPending();
+		}
+	}
+
 	_executionStopped = true;
 	
 	bool notificationSent = false;
@@ -617,11 +647,29 @@ void Debugger::ProcessEvent(EventType type, std::optional<CpuType> cpuTypeOpt)
 		}
 
 		case EventType::Reset:
+			if(_emu->GetTraceStreamSink()->IsActive()) {
+				ITraceLogger* traceLogger = GetTraceLogger(_mainCpuType);
+				if(traceLogger) {
+					traceLogger->ResetStream(TraceStreamResetReason::ConsoleReset);
+				} else {
+					_emu->GetTraceStreamSink()->Reset(TraceStreamResetReason::ConsoleReset);
+				}
+			}
 			Reset();
 			break;
 
 		case EventType::StateLoaded:
 			_memoryAccessCounter->ResetCounts();
+
+			//The taint model is invalid after a state load (RAM contents jump)
+			if(_emu->GetTraceStreamSink()->IsActive()) {
+				ITraceLogger* traceLogger = GetTraceLogger(_mainCpuType);
+				if(traceLogger) {
+					traceLogger->ResetStream(TraceStreamResetReason::StateLoaded);
+				} else {
+					_emu->GetTraceStreamSink()->Reset(TraceStreamResetReason::StateLoaded);
+				}
+			}
 
 			//Update the state for each cpu/debugger
 			for(CpuType cpuType : _cpuTypes) {
@@ -1127,6 +1175,138 @@ ITraceLogger* Debugger::GetTraceLogger(CpuType cpuType)
 		return _debuggers[(int)cpuType].Debugger->GetTraceLogger();
 	}
 	return nullptr;
+}
+
+const char* Debugger::StartTraceStream(const char* host, uint16_t port)
+{
+	static string errorMessage;
+	errorMessage.clear();
+
+	if(!host || host[0] == 0) {
+		host = "127.0.0.1";
+	}
+
+	//Pause emulation: this must never run on the emulation thread
+	DebugBreakHelper helper(this);
+
+	if(_emu->GetTraceStreamSink()->IsActive()) {
+		errorMessage = "Trace stream is already active.";
+		return errorMessage.c_str();
+	}
+
+	ITraceLogger* traceLogger = GetTraceLogger(_mainCpuType);
+	if(!traceLogger || !traceLogger->SupportsTraceStream()) {
+		errorMessage = "Trace stream is not supported for this console type.";
+		return errorMessage.c_str();
+	}
+
+	ConsoleMemoryInfo prgRom = _emu->GetMemory(MemoryType::NesPrgRom);
+	if(prgRom.Size == 0 || !prgRom.Memory) {
+		errorMessage = "No ROM is loaded.";
+		return errorMessage.c_str();
+	}
+
+	TraceStreamHeader header = {};
+	memcpy(header.Magic, "MESENTR1", 8);
+	header.Version = 1;
+	header.RecordSize = (uint16_t)sizeof(TraceStreamRecord);
+	header.HeaderSize = (uint32_t)sizeof(TraceStreamHeader);
+	header.Flags = 1; //PRG offsets are valid
+	header.CrcPrg = CRC32::GetCRC((uint8_t*)prgRom.Memory, prgRom.Size);
+	header.PrgSize = prgRom.Size;
+	header.ChrSize = _emu->GetMemory(MemoryType::NesChrRom).Size;
+	header.FrameAtStart = traceLogger->GetStreamFrame();
+	header.CpuType = (uint32_t)_mainCpuType;
+	header.ConsoleType = (uint32_t)_console->GetConsoleType();
+	header.Reserved = 0;
+
+	string error;
+	if(!_emu->GetTraceStreamSink()->Start(host, port, header, error)) {
+		errorMessage = error;
+		return errorMessage.c_str();
+	}
+
+	traceLogger->SetStreamEnabled(true);
+	return nullptr;
+}
+
+void Debugger::StopTraceStream()
+{
+	DebugBreakHelper helper(this);
+
+	bool wasActive = _emu->GetTraceStreamSink()->IsActive();
+
+	for(CpuType cpuType : _cpuTypes) {
+		ITraceLogger* traceLogger = GetTraceLogger(cpuType);
+		if(traceLogger) {
+			if(wasActive) {
+				//Don't lose the last instruction before the stop
+				traceLogger->FlushStreamPending();
+			}
+			traceLogger->SetStreamEnabled(false);
+		}
+	}
+
+	_emu->GetTraceStreamSink()->Stop();
+}
+
+string Debugger::GetTraceStreamStatus()
+{
+	TraceStreamSink::Stats stats = _emu->GetTraceStreamSink()->GetStats();
+
+	string json = "{";
+	json += "\"active\":" + string(stats.Active ? "true" : "false");
+	json += ",\"connected\":" + string(stats.Connected ? "true" : "false");
+	json += ",\"buffered_bytes\":" + std::to_string(stats.BufferedBytes);
+	json += ",\"records_sent\":" + std::to_string(stats.Records);
+	json += ",\"frames_sent\":" + std::to_string(stats.Frames);
+	json += ",\"bytes_sent\":" + std::to_string(stats.Bytes);
+	json += ",\"dropped_frames\":" + std::to_string(stats.DroppedFrames);
+	json += ",\"records_per_second\":" + std::to_string((uint64_t)stats.RecordsPerSecond);
+	json += "}";
+	return json;
+}
+
+void Debugger::OnBeforeRomChange(bool powerCycle)
+{
+	if(!_emu->GetTraceStreamSink()->IsActive()) {
+		return;
+	}
+
+	ITraceLogger* traceLogger = GetTraceLogger(_mainCpuType);
+	TraceStreamResetReason reason = powerCycle ? TraceStreamResetReason::PowerCycle : TraceStreamResetReason::RomLoaded;
+	if(traceLogger) {
+		//Flush the pending record first, then emit the RESET marker
+		traceLogger->FlushStreamPending();
+		_emu->GetTraceStreamSink()->FlushStagedFrame();
+		traceLogger->ResetStream(reason);
+	} else {
+		_emu->GetTraceStreamSink()->Reset(reason);
+	}
+
+	if(!powerCycle) {
+		//The ROM changed - the consumer is stale, stop the stream
+		_emu->GetTraceStreamSink()->Stop();
+	}
+	//On a power cycle the stream stays connected: the new debugger re-attaches
+	//and the consumer rebuilds its model after the RESET
+}
+
+TraceStreamSink* Debugger::GetTraceStreamSink()
+{
+	return _emu->GetTraceStreamSink();
+}
+
+void Debugger::FlushTraceStream(CpuType cpuType)
+{
+	if(!_emu->GetTraceStreamSink()->IsActive()) {
+		return;
+	}
+
+	ITraceLogger* traceLogger = GetTraceLogger(cpuType);
+	if(traceLogger) {
+		traceLogger->FlushStreamPending();
+	}
 }
 
 void Debugger::ClearExecutionTrace()

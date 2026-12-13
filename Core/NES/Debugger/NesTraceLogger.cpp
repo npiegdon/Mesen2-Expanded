@@ -57,3 +57,8 @@ void NesTraceLogger::LogPpuState()
 		ppu->GetFrameCount()
 	};
 }
+
+uint32_t NesTraceLogger::GetStreamFrame()
+{
+	return _console->GetPpu()->GetFrameCount();
+}

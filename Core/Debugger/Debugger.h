@@ -35,6 +35,7 @@ class IAssembler;
 class IDebugger;
 class ITraceLogger;
 class TraceLogFileSaver;
+class TraceStreamSink;
 class FrozenAddressManager;
 
 struct TraceRow;
@@ -42,6 +43,7 @@ struct BaseState;
 
 enum class EventType;
 enum class MemoryOperationType;
+enum class TraceStreamResetReason : uint32_t;
 enum class EvalResultType : int32_t;
 
 struct CpuInfo
@@ -125,6 +127,8 @@ public:
 
 	void ProcessEvent(EventType type, std::optional<CpuType> cpuType);
 
+	void FlushTraceStream(CpuType cpuType);
+
 	void ProcessConfigChange();
 
 	void GetTokenList(CpuType cpuType, char* tokenList);
@@ -180,6 +184,15 @@ public:
 
 	void ClearExecutionTrace();
 	uint32_t GetExecutionTrace(TraceRow output[], uint32_t startOffset, uint32_t maxLineCount);
+
+	//Binary trace stream (control plane)
+	const char* StartTraceStream(const char* host, uint16_t port);
+	void StopTraceStream();
+	string GetTraceStreamStatus();
+	TraceStreamSink* GetTraceStreamSink();
+
+	//Emitted before the debugger is torn down because of a ROM change/power cycle
+	void OnBeforeRomChange(bool powerCycle);
 	
 	CpuType GetMainCpuType() { return _mainCpuType; }
 	IDebugger* GetMainDebugger();

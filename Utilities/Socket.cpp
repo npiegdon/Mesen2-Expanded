@@ -173,7 +173,19 @@ bool Socket::Connect(const char* hostname, uint16_t port)
 		// check if the socket is ready
 		int returnVal = select((int)_socket+1, nullptr, &writeSockets, nullptr, &timeout);
 		if(returnVal > 0) {
-			result = true;
+			//The socket is writable, but a failed non-blocking connect also reports as
+			//writable - check the pending error to tell both cases apart.
+			int soError = 0;
+			#ifdef _WIN32
+				int soErrorLength = sizeof(soError);
+			#else
+				socklen_t soErrorLength = sizeof(soError);
+			#endif
+			if(getsockopt(_socket, SOL_SOCKET, SO_ERROR, (char*)&soError, &soErrorLength) == 0 && soError == 0) {
+				result = true;
+			} else {
+				SetConnectionErrorFlag();
+			}
 		} else {
 			//Could not connect
 			if(returnVal == SOCKET_ERROR) {
@@ -241,6 +253,25 @@ int Socket::Send(char *buf, int len, int flags)
 		}
 	} while(WouldBlock(nError) && len > 0);
 		
+	return returnVal;
+}
+
+int Socket::SendChunk(char *buf, int len, bool& wouldBlock, bool& disconnected)
+{
+	wouldBlock = false;
+	disconnected = false;
+
+	int returnVal = send(_socket, buf, len, 0);
+	if(returnVal == SOCKET_ERROR) {
+		int nError = WSAGetLastError();
+		if(WouldBlock(nError) || nError == 0) {
+			wouldBlock = true;
+		} else {
+			disconnected = true;
+			SetConnectionErrorFlag();
+		}
+	}
+
 	return returnVal;
 }
 

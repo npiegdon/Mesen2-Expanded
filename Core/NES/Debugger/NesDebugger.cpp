@@ -206,7 +206,7 @@ void NesDebugger::ProcessRead(uint32_t addr, uint8_t value, MemoryOperationType 
 		}
 		
 		if(_traceLogger->IsEnabled()) {
-			_traceLogger->LogNonExec(operation, addressInfo);
+			_traceLogger->LogNonExec(operation, addressInfo, GetPpuTargetAddress(addr));
 		}
 
 		ReadResult result = _memoryAccessCounter->ProcessMemoryRead(addressInfo, _cpu->GetCycleCount());
@@ -240,7 +240,7 @@ void NesDebugger::ProcessWrite(uint32_t addr, uint8_t value, MemoryOperationType
 	}
 
 	if(_traceLogger->IsEnabled()) {
-		_traceLogger->LogNonExec(operation, addressInfo);
+		_traceLogger->LogNonExec(operation, addressInfo, GetPpuTargetAddress(addr));
 	}
 
 	_memoryAccessCounter->ProcessMemoryWrite(addressInfo, _cpu->GetCycleCount());
@@ -379,6 +379,22 @@ void NesDebugger::ProcessPpuCycle()
 			}
 		}
 	}
+}
+
+int32_t NesDebugger::GetPpuTargetAddress(uint32_t addr)
+{
+	if(addr < 0x2000 || addr >= 0x4000) {
+		return -1;
+	}
+
+	//$2000-$3FFF mirrors the PPU registers every 8 bytes
+	uint32_t reg = 0x2000 + ((addr - 0x2000) & 0x07);
+	if(reg == 0x2003 || reg == 0x2004 || reg == 0x2006 || reg == 0x2007) {
+		//ProcessWrite runs before the PPU applies the write, so this is the target address
+		return _console->GetPpu()->GetVideoRamAddr();
+	}
+
+	return -1;
 }
 
 bool NesDebugger::IsRegister(MemoryOperationInfo& op)

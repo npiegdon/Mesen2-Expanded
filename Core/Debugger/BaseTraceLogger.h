@@ -13,9 +13,11 @@
 #include "Debugger/ITraceLogger.h"
 #include "Debugger/ExpressionEvaluator.h"
 #include "Debugger/TraceLogFileSaver.h"
+#include "Debugger/TraceStreamSink.h"
 #include "Utilities/HexUtilities.h"
 #include "Shared/Emulator.h"
 #include "Shared/EmuSettings.h"
+#include "Shared/BaseState.h"
 
 class IConsole;
 class Debugger;
@@ -169,6 +171,94 @@ protected:
 
 	unique_ptr<ExpressionEvaluator> _expEvaluator;
 	ExpressionData _conditionData;
+
+	//Stream-only state. These are deliberately independent from the condition-filter
+	//state (_pendingLog / _lastState / _lastDisassemblyInfo) which has different semantics.
+	bool _streamPending = false;
+	bool _streamPendingCompleted = false;
+	CpuStateType _streamState = {};
+	DisassemblyInfo _streamDisasm = {};
+	MemoryOperationInfo _streamOp = {};
+	AddressInfo _streamAddrInfo = { -1, MemoryType::None };
+	int32_t _streamPpuAddr = -1;
+	uint8_t _streamAccessMask = 0;
+	uint32_t _streamLastFrame = 0;
+	bool _streamHasFrame = false;
+
+	void ClearStreamAccess()
+	{
+		_streamOp = {};
+		_streamAddrInfo = { -1, MemoryType::None };
+		_streamPpuAddr = -1;
+		_streamAccessMask = 0;
+	}
+
+	void CaptureStreamAccess(MemoryOperationInfo& operation, AddressInfo& addressInfo, int32_t ppuAddr)
+	{
+		uint8_t accessBits;
+		switch(operation.Type) {
+			case MemoryOperationType::Read: accessBits = TraceStreamFlags::AccessRead; break;
+			case MemoryOperationType::Write:
+			case MemoryOperationType::DummyWrite: accessBits = TraceStreamFlags::AccessWrite; break;
+			default:
+				//ExecOpCode/ExecOperand/DmaRead/DmaWrite/DummyRead/PpuRenderingRead/Idle
+				//never describe the instruction's single data access.
+				return;
+		}
+
+		if((_streamAccessMask & TraceStreamFlags::AccessRead) && accessBits == TraceStreamFlags::AccessWrite
+			&& (int32_t)operation.Address == (int32_t)_streamOp.Address) {
+			//Read-modify-write on the same address (e.g. INC abs)
+			_streamAccessMask = TraceStreamFlags::AccessReadWrite;
+		} else {
+			_streamAccessMask |= accessBits;
+		}
+
+		//The last qualifying access supplies addr/value
+		_streamOp = operation;
+		_streamAddrInfo = addressInfo;
+		_streamPpuAddr = ppuAddr;
+	}
+
+	void EmitStreamRecord(CpuStateType& postState)
+	{
+		TraceStreamSink* sink = _debugger->GetTraceStreamSink();
+
+		TraceStreamRecord rec = {};
+		rec.Type = (uint8_t)TraceStreamRecordType::Instr;
+		rec.Pc = (uint16_t)((TraceLoggerType*)this)->GetProgramCounter(_streamState);
+		rec.Op = _streamDisasm.GetOpCode();
+		rec.A = ((TraceLoggerType*)this)->GetStreamA(postState);
+		rec.X = ((TraceLoggerType*)this)->GetStreamX(postState);
+		rec.Y = ((TraceLoggerType*)this)->GetStreamY(postState);
+
+		if(_streamAccessMask) {
+			rec.Flags |= (uint8_t)(_streamAccessMask & TraceStreamFlags::AccessMask);
+			rec.Flags |= TraceStreamFlags::ValueValid;
+			rec.Value = (uint8_t)_streamOp.Value;
+
+			if(_streamAddrInfo.Type == MemoryType::NesPrgRom && _streamAddrInfo.Address >= 0) {
+				//AddressInfo.Address is already the PRG file offset for PRG ROM
+				rec.Flags |= TraceStreamFlags::AddrIsPrg;
+				rec.Addr = (uint32_t)_streamAddrInfo.Address;
+			} else {
+				rec.Addr = _streamOp.Address;
+			}
+
+			rec.Ppu = _streamPpuAddr >= 0 ? (uint16_t)_streamPpuAddr : (uint16_t)0xFFFF;
+		} else {
+			rec.Ppu = 0xFFFF;
+		}
+
+		uint32_t frame = ((TraceLoggerType*)this)->GetStreamFrame();
+		if(!_streamHasFrame || frame != _streamLastFrame) {
+			sink->BeginFrame(frame);
+			_streamLastFrame = frame;
+			_streamHasFrame = true;
+		}
+
+		sink->LogRecord(rec);
+	}
 
 	void WriteByteCode(DisassemblyInfo& info, RowPart& rowPart, string& output)
 	{
@@ -449,8 +539,12 @@ public:
 		memset(_rowIds, 0, sizeof(uint64_t) * BaseTraceLogger::ExecutionLogSize);
 	}
 
-	void LogNonExec(MemoryOperationInfo& operation, AddressInfo& addressInfo)
+	void LogNonExec(MemoryOperationInfo& operation, AddressInfo& addressInfo, int32_t ppuAddr = -1)
 	{
+		if(_streamEnabled) {
+			CaptureStreamAccess(operation, addressInfo, ppuAddr);
+		}
+
 		if(_pendingLog) {
 			int pos = _currentPos - 1;
 			if(pos < 0) {
@@ -466,6 +560,31 @@ public:
 
 	void Log(CpuStateType& cpuState, DisassemblyInfo& disassemblyInfo, MemoryOperationInfo& operation, AddressInfo& addressInfo)
 	{
+		if(_streamEnabled) {
+			TraceStreamSink* sink = _debugger->GetTraceStreamSink();
+			if(!sink->IsActive()) {
+				//Consumer disconnected - stop streaming from the emulation thread
+				_streamEnabled = false;
+				_streamPending = false;
+				_streamPendingCompleted = false;
+				_streamHasFrame = false;
+				ClearStreamAccess();
+				_enabled = _options.Enabled;
+			} else {
+				if(_streamPending) {
+					//Emit the previous instruction now that its data access and
+					//post-instruction registers are available
+					EmitStreamRecord(cpuState);
+				}
+
+				_streamState = cpuState;
+				_streamDisasm = disassemblyInfo;
+				_streamPending = true;
+				_streamPendingCompleted = false;
+				ClearStreamAccess();
+			}
+		}
+
 		if(_enabled) {
 			//For the sake of performance, only log data for the CPUs we're actively displaying/logging
 			if(ConditionMatches(disassemblyInfo, operation, addressInfo)) {
@@ -483,7 +602,7 @@ public:
 		DebugBreakHelper helper(_debugger);
 		_options = options;
 
-		_enabled = options.Enabled;
+		_enabled = options.Enabled || _streamEnabled;
 
 		string condition = _options.Condition;
 		string format = _options.Format;
@@ -500,6 +619,54 @@ public:
 		ParseFormatString(format);
 		
 		_debugger->ProcessConfigChange();
+	}
+
+	void SetStreamEnabled(bool enabled) override
+	{
+		_streamEnabled = enabled;
+		_streamPending = false;
+		_streamPendingCompleted = false;
+		_streamHasFrame = false;
+		ClearStreamAccess();
+		_enabled = _options.Enabled || _streamEnabled;
+	}
+
+	void MarkStreamInstructionComplete() override
+	{
+		//Called at an instruction boundary: the pending (last fetched) instruction
+		//has finished executing, so its access and post-instruction registers are final.
+		if(_streamPending) {
+			_streamPendingCompleted = true;
+		}
+	}
+
+	void FlushStreamPending() override
+	{
+		//Only emit a record whose instruction actually finished executing - a pause
+		//that happens before/while the instruction runs must not produce a bogus record.
+		if(!_streamPending || !_streamPendingCompleted || !_streamEnabled || !_debugger->GetTraceStreamSink()->IsActive()) {
+			return;
+		}
+
+		//Use the live CPU state: at this point it holds the post-instruction
+		//register values for the pending record.
+		CpuStateType& state = (CpuStateType&)_debugger->GetCpuStateRef(_cpuType);
+		EmitStreamRecord(state);
+		_streamPending = false;
+		_streamPendingCompleted = false;
+		ClearStreamAccess();
+	}
+
+	void ResetStream(TraceStreamResetReason reason) override
+	{
+		_streamPending = false;
+		_streamPendingCompleted = false;
+		_streamHasFrame = false;
+		ClearStreamAccess();
+
+		if(_streamEnabled) {
+			_debugger->GetTraceStreamSink()->Reset(reason);
+		}
 	}
 
 	int64_t GetRowId(uint32_t offset) override
@@ -541,4 +708,9 @@ public:
 		memcpy(row.LogOutput, logOutput.c_str(), row.LogSize);
 		row.LogOutput[row.LogSize] = 0;
 	}
+
+	//Trace stream register accessors - overridden by trace loggers that support the stream
+	virtual uint8_t GetStreamA(CpuStateType& state) { return 0; }
+	virtual uint8_t GetStreamX(CpuStateType& state) { return 0; }
+	virtual uint8_t GetStreamY(CpuStateType& state) { return 0; }
 };

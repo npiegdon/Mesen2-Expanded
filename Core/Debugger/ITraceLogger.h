@@ -2,6 +2,8 @@
 #include "pch.h"
 #include "Debugger/DebugTypes.h"
 
+enum class TraceStreamResetReason : uint32_t;
+
 struct TraceRow
 {
 	uint32_t ProgramCounter;
@@ -25,6 +27,7 @@ class ITraceLogger
 {
 protected:
 	bool _enabled = false;
+	bool _streamEnabled = false;
 
 public:
 	static uint64_t NextRowId;
@@ -33,6 +36,14 @@ public:
 	virtual void GetExecutionTrace(TraceRow& row, uint32_t offset) = 0;
 	virtual void Clear() = 0;
 	virtual void SetOptions(TraceLoggerOptions options) = 0;
+
+	//Binary trace stream. Only CPUs that support the stream need to override these.
+	virtual bool SupportsTraceStream() { return false; }
+	virtual uint32_t GetStreamFrame() { return 0; }
+	virtual void SetStreamEnabled(bool enabled) { _streamEnabled = enabled; }
+	virtual void MarkStreamInstructionComplete() {}
+	virtual void FlushStreamPending() {}
+	virtual void ResetStream(TraceStreamResetReason reason) {}
 
 	__forceinline bool IsEnabled() { return _enabled; }
 };

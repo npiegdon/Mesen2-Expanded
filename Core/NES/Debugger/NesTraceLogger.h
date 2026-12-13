@@ -21,6 +21,12 @@ public:
 	void GetTraceRow(string& output, NesCpuState& cpuState, TraceLogPpuState& ppuState, DisassemblyInfo& disassemblyInfo);
 	void LogPpuState();
 
+	bool SupportsTraceStream() override { return true; }
+	uint32_t GetStreamFrame() override;
+	uint8_t GetStreamA(NesCpuState& state) override { return state.A; }
+	uint8_t GetStreamX(NesCpuState& state) override { return state.X; }
+	uint8_t GetStreamY(NesCpuState& state) override { return state.Y; }
+
 	__forceinline uint32_t GetProgramCounter(NesCpuState& state) { return state.PC; }
 	__forceinline uint64_t GetCycleCount(NesCpuState& state) { return state.CycleCount; }
 	__forceinline uint8_t GetStackPointer(NesCpuState& state) { return (uint8_t)state.SP; }

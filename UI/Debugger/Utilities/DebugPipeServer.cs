@@ -321,6 +321,40 @@ namespace Mesen.Debugger.Utilities
 					}
 				}));
 
+			tools.Add((JsonNode)MakeToolDef("start_trace_stream",
+				"Connect to a listening consumer and begin streaming binary trace records (MESENTR1).",
+				new JsonObject {
+					["type"] = "object",
+					["required"] = MakeStringArray("port"),
+					["properties"] = new JsonObject {
+						["host"]     = new JsonObject { ["type"] = "string", ["default"] = "127.0.0.1" },
+						["port"]     = new JsonObject { ["type"] = "number" },
+						["cpu_type"] = new JsonObject { ["type"] = "number", ["description"] = "Optional. Defaults to the console's main CPU." }
+					}
+				}));
+
+			tools.Add((JsonNode)MakeToolDef("stop_trace_stream",
+				"Flush the pending record, emit STOP and close the binary trace stream.",
+				new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }));
+
+			tools.Add((JsonNode)MakeToolDef("trace_stream_status",
+				"Get binary trace stream statistics. records_sent = INSTR records written to the socket; frames_sent = FRAME records written; bytes_sent = record bytes written (the 48-byte handshake is excluded), so bytes_sent/16 = records_sent + frames_sent + GAP/RESET/STOP markers. buffered_bytes = produced but not yet sent, including the frame currently being assembled. records_per_second is the emission rate (not the send rate). Counters update continuously; poll every ~100 ms.",
+				new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }));
+
+			tools.Add((JsonNode)MakeToolDef("start_trace_log",
+				"Start writing the text execution trace to a file (requires the trace logger to be enabled).",
+				new JsonObject {
+					["type"] = "object",
+					["required"] = MakeStringArray("filename"),
+					["properties"] = new JsonObject {
+						["filename"] = new JsonObject { ["type"] = "string" }
+					}
+				}));
+
+			tools.Add((JsonNode)MakeToolDef("stop_trace_log",
+				"Stop writing the text execution trace to a file.",
+				new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() }));
+
 			return MakeJsonRpcResult(id, new JsonObject { ["tools"] = tools });
 		}
 
@@ -374,6 +408,11 @@ namespace Mesen.Debugger.Utilities
 					"get_vram_range" => HandleGetVramRange(id, args),
 					"get_genesis_backend_state" => HandleGetGenesisBackendState(id),
 					"capture_genesis_snapshot" => HandleCaptureGenesisSnapshot(id, args),
+					"start_trace_stream" => HandleStartTraceStream(id, args),
+					"stop_trace_stream"  => HandleStopTraceStream(id),
+					"trace_stream_status" => HandleTraceStreamStatus(id),
+					"start_trace_log"    => HandleStartTraceLog(id, args),
+					"stop_trace_log"     => HandleStopTraceLog(id),
 					_ => MakeToolError(id, $"Unknown tool: {toolName}")
 				};
 			} catch(Exception ex) {
@@ -744,6 +783,68 @@ namespace Mesen.Debugger.Utilities
 		private string HandleCaptureGenesisSnapshot(JsonNode id, JsonObject? args)
 		{
 			return MakeToolSuccess(id, GenesisMcpDebugHelper.CaptureSnapshot(args));
+		}
+
+		// =================================================================
+		// Trace stream / trace log tools
+		// =================================================================
+
+		private string HandleStartTraceStream(JsonNode id, JsonObject? args)
+		{
+			if(args == null) return MakeToolError(id, "Missing arguments");
+
+			string host = args["host"]?.GetValue<string>() ?? "127.0.0.1";
+			int port = args["port"]?.GetValue<int>() ?? 0;
+			if(port <= 0 || port > 65535) return MakeToolError(id, "Invalid port");
+
+			//Only the console's main CPU is supported
+			CpuType mainCpuType = EmuApi.GetRomInfo().ConsoleType.GetMainCpuType();
+			int cpuTypeArg = args["cpu_type"]?.GetValue<int>() ?? (int)mainCpuType;
+			if((CpuType)cpuTypeArg != mainCpuType) {
+				return MakeToolError(id, $"Unsupported CPU type: {(CpuType)cpuTypeArg}");
+			}
+
+			string? error = DebugApi.StartTraceStream(host, (ushort)port);
+			if(error != null) return MakeToolError(id, error);
+
+			return MakeToolSuccess(id, new JsonObject {
+				["active"] = true,
+				["host"] = host,
+				["port"] = port,
+				["version"] = 1,
+				["record_size"] = 16
+			});
+		}
+
+		private string HandleStopTraceStream(JsonNode id)
+		{
+			DebugApi.StopTraceStream();
+			return MakeToolSuccess(id, ParseStatus(DebugApi.GetTraceStreamStatus()));
+		}
+
+		private string HandleTraceStreamStatus(JsonNode id)
+		{
+			return MakeToolSuccess(id, ParseStatus(DebugApi.GetTraceStreamStatus()));
+		}
+
+		private static JsonObject ParseStatus(string status)
+		{
+			return JsonNode.Parse(status) as JsonObject ?? new JsonObject();
+		}
+
+		private string HandleStartTraceLog(JsonNode id, JsonObject? args)
+		{
+			string? filename = args?["filename"]?.GetValue<string>();
+			if(string.IsNullOrEmpty(filename)) return MakeToolError(id, "Missing filename");
+
+			DebugApi.StartLogTraceToFile(filename);
+			return MakeToolSuccess(id, new JsonObject { ["success"] = true, ["filename"] = filename });
+		}
+
+		private string HandleStopTraceLog(JsonNode id)
+		{
+			DebugApi.StopLogTraceToFile();
+			return MakeToolSuccess(id, new JsonObject { ["success"] = true });
 		}
 	}
 }

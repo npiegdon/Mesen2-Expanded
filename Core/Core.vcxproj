@@ -466,6 +466,7 @@
     <ClInclude Include="Debugger\DebuggerFeatures.h" />
     <ClInclude Include="Debugger\ITraceLogger.h" />
     <ClInclude Include="Debugger\TraceLogFileSaver.h" />
+    <ClInclude Include="Debugger\TraceStreamSink.h" />
     <ClInclude Include="Gameboy\Carts\GbsCart.h" />
     <ClInclude Include="Gameboy\Debugger\DummyGbCpu.h" />
     <ClInclude Include="Gameboy\Debugger\GbTraceLogger.h" />
@@ -1060,6 +1061,7 @@
     <ClCompile Include="Shared\EmuSettings.cpp" />
     <ClCompile Include="SNES\Debugger\SnesEventManager.cpp" />
     <ClCompile Include="Debugger\ExpressionEvaluator.cpp" />
+    <ClCompile Include="Debugger\TraceStreamSink.cpp" />
     <ClCompile Include="Netplay\GameClient.cpp" />
     <ClCompile Include="Netplay\GameClientConnection.cpp" />
     <ClCompile Include="Netplay\GameConnection.cpp" />

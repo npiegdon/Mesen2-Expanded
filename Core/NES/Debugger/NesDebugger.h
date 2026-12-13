@@ -65,6 +65,8 @@ public:
 
 	void OnBeforeBreak(CpuType cpuType) override;
 
+	int32_t GetPpuTargetAddress(uint32_t addr);
+
 	void Reset() override;
 
 	uint64_t GetCpuCycleCount(bool forProfiler = false) override;

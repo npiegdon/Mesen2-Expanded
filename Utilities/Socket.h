@@ -30,6 +30,7 @@ public:
 	unique_ptr<Socket> Accept();
 
 	int Send(char *buf, int len, int flags);
+	int SendChunk(char *buf, int len, bool& wouldBlock, bool& disconnected);
 	void BufferedSend(char *buf, int len);
 	void SendBuffer();
 	int Recv(char *buf, int len, int flags);

@@ -130,6 +130,9 @@ public:
 	int32_t GetScanlineCount() { return _vblankEnd + 2; }
 	uint32_t GetFrameCycle() { return ((_scanline + 1) * 341) + _cycle; }
 
+	//Current VRAM address (i.e. the target of a $2006/$2007 access at this point in time)
+	uint16_t GetVideoRamAddr() { return _videoRamAddr & 0x3FFF; }
+
 	virtual uint16_t* GetScreenBuffer(bool previousBuffer, bool processGrayscaleEmphasisBits = false) = 0;
 	virtual void UpdateTimings(ConsoleRegion region, bool overclockAllowed = true) = 0;
 

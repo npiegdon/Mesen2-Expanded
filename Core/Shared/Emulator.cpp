@@ -42,6 +42,7 @@
 #include "Debugger/BaseEventManager.h"
 #include "Debugger/DebugTypes.h"
 #include "Debugger/DebugUtilities.h"
+#include "Debugger/TraceStreamSink.h"
 #include "Utilities/Serializer.h"
 #include "Utilities/Timer.h"
 #include "Utilities/VirtualFile.h"
@@ -74,10 +75,17 @@ Emulator::Emulator() :
 	_lockCounter = 0;
 	_threadPaused = false;
 
+	_traceStreamSink.reset(new TraceStreamSink());
+
 	_debugRequestCount = 0;
 	_blockDebuggerRequestCount = 0;
 
 	_videoDecoder->Init();
+}
+
+TraceStreamSink* Emulator::GetTraceStreamSink()
+{
+	return _traceStreamSink.get();
 }
 
 Emulator::~Emulator()
@@ -285,6 +293,9 @@ void Emulator::Stop(bool sendNotification, bool preventRecentGameSave, bool save
 		_emuThread.release();
 	}
 
+	//The emulation thread is gone, so it is now safe to drain and close the stream
+	_traceStreamSink->Stop();
+
 	if(_console && saveBattery) {
 		//Only save battery on power off, otherwise SaveBattery() is called by LoadRom()
 		_console->SaveBattery();
@@ -452,6 +463,8 @@ bool Emulator::InternalLoadRom(VirtualFile romFile, VirtualFile patchFile, bool 
 
 	//Cleanup debugger instance if one was active
 	if(debugger) {
+		//Let the trace stream emit a RESET (and a clean STOP) before it is destroyed
+		debugger->OnBeforeRomChange(forPowerCycle);
 		debugger->Release();
 		debugger.reset();
 	}
@@ -1083,6 +1096,9 @@ void Emulator::StopDebugger()
 	//Pause/unpause the regular emulation thread based on the debugger's pause state
 	_paused = IsPaused();
 
+	//No debugger means no records can be produced
+	_traceStreamSink->Stop();
+
 	if(_debugger) {
 		auto lock = _debuggerLock.AcquireSafe();
 		if(_debugger) {
@@ -1153,6 +1169,15 @@ void Emulator::ProcessEvent(EventType type, std::optional<CpuType> cpuType)
 {
 	if(_debugger) {
 		_debugger->ProcessEvent(type, cpuType);
+	} else if(_traceStreamSink->IsActive()) {
+		//The sink can outlive a Debugger instance. If the debugger is momentarily
+		//absent, still emit the RESET marker so the consumer never keeps a taint
+		//model built from console state that no longer exists.
+		if(type == EventType::Reset) {
+			_traceStreamSink->Reset(TraceStreamResetReason::ConsoleReset);
+		} else if(type == EventType::StateLoaded) {
+			_traceStreamSink->Reset(TraceStreamResetReason::StateLoaded);
+		}
 	}
 }
 

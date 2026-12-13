@@ -184,6 +184,8 @@ void NesCpu::IRQ()
 {
 #ifndef DUMMYCPU
 	uint16_t originalPc = PC();
+	//Emit the pending trace stream record before the interrupt sequence pushes to the stack
+	_emu->FlushTraceStream<CpuType::Nes>();
 #endif
 
 	if(_console->GetRegion() == ConsoleRegion::Pal) {

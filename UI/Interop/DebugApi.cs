@@ -29,6 +29,25 @@ namespace Mesen.Interop
 		[DllImport(DllPath)] public static extern void StartLogTraceToFile([MarshalAs(UnmanagedType.LPUTF8Str)] string filename);
 		[DllImport(DllPath)] public static extern void StopLogTraceToFile();
 
+		[DllImport(DllPath, EntryPoint = "StartTraceStream")] private static extern IntPtr StartTraceStreamWrapper([MarshalAs(UnmanagedType.LPUTF8Str)] string host, UInt16 port);
+
+		/// <summary>Returns null on success, or an error message.</summary>
+		public static string? StartTraceStream(string host, ushort port)
+		{
+			IntPtr error = StartTraceStreamWrapper(host, port);
+			return error == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(error);
+		}
+
+		[DllImport(DllPath)] public static extern void StopTraceStream();
+
+		[DllImport(DllPath, EntryPoint = "GetTraceStreamStatus")] private static extern IntPtr GetTraceStreamStatusWrapper();
+
+		public static string GetTraceStreamStatus()
+		{
+			IntPtr status = GetTraceStreamStatusWrapper();
+			return status == IntPtr.Zero ? "{}" : (Marshal.PtrToStringUTF8(status) ?? "{}");
+		}
+
 		[DllImport(DllPath)] public static extern void SetTraceOptions(CpuType cpuType, InteropTraceLoggerOptions options);
 
 		public const int TraceLogBufferSize = 30000;

@@ -86,6 +86,33 @@ extern "C"
 	DllExport void __stdcall StartLogTraceToFile(const char* filename) { WithDebugger(void, GetTraceLogFileSaver()->StartLogging(filename)); }
 	DllExport void __stdcall StopLogTraceToFile() { WithDebugger(void, GetTraceLogFileSaver()->StopLogging()); }
 
+	//Binary trace stream. Returns nullptr on success, or an error
+	//message. The returned string stays valid until the next call.
+	DllExport const char* __stdcall StartTraceStream(const char* host, uint16_t port)
+	{
+		static string errorMessage;
+
+		DebuggerRequest dbgRequest = _emu->GetDebugger(true);
+		if(!dbgRequest.GetDebugger()) {
+			//No ROM loaded / emulation not running
+			errorMessage = "No ROM is loaded.";
+			return errorMessage.c_str();
+		}
+
+		return dbgRequest.GetDebugger()->StartTraceStream(host, port);
+	}
+
+	DllExport void __stdcall StopTraceStream() { WithDebugger(void, StopTraceStream()); }
+
+	DllExport const char* __stdcall GetTraceStreamStatus()
+	{
+		return WrapDebuggerCall<const char*>([&](Debugger* dbg) -> const char* {
+			static string status;
+			status = dbg->GetTraceStreamStatus();
+			return status.c_str();
+		});
+	}
+
 	DllExport void __stdcall SetBreakpoints(Breakpoint breakpoints[], uint32_t length) { WithDebugger(void, SetBreakpoints(breakpoints, length)); }
 	
 	DllExport void __stdcall SetInputOverrides(uint32_t index, DebugControllerState state) { WithDebugger(void, SetInputOverrides(index, state)); }

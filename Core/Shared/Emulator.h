@@ -47,6 +47,8 @@ enum class EventType;
 enum class ConsoleRegion;
 enum class ConsoleType;
 enum class HashType;
+class TraceStreamSink;
+
 enum class TapeRecorderAction;
 
 struct ConsoleMemoryInfo
@@ -68,6 +70,9 @@ private:
 	shared_ptr<ShortcutKeyHandler> _shortcutKeyHandler;
 	safe_ptr<Debugger> _debugger;
 	shared_ptr<SystemActionManager> _systemActionManager;
+
+	//Outlives the Debugger so the stream survives power cycles
+	unique_ptr<TraceStreamSink> _traceStreamSink;
 
 	const unique_ptr<EmuSettings> _settings;
 	const unique_ptr<DebugHud> _debugHud;
@@ -219,6 +224,7 @@ public:
 	DebuggerRequest GetDebugger(bool autoInit = false);
 	bool IsDebugging() { return !!_debugger; }
 	Debugger* InternalGetDebugger() { return _debugger.get(); }
+	TraceStreamSink* GetTraceStreamSink();
 
 	thread::id GetEmulationThreadId() { return _emulationThreadId; }
 	bool IsEmulationThread();
@@ -317,6 +323,15 @@ public:
 	{
 		if(_debugger) {
 			_debugger->ProcessInterrupt<type>(originalPc, currentPc, forNmi);
+		}
+	}
+
+	//Called at an instruction boundary that is not an instruction fetch (e.g. before
+	//the hardware interrupt sequence pushes to the stack)
+	template<CpuType type> __forceinline void FlushTraceStream()
+	{
+		if(_debugger) {
+			_debugger->FlushTraceStream(type);
 		}
 	}
 
